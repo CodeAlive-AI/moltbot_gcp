@@ -2,9 +2,9 @@
 
 A tested, step-by-step guide for running [OpenClaw](https://openclaw.ai/) on a Google Cloud VM for under $20/month. Covers Telegram integration, security hardening, and real-world pitfalls discovered during deployment.
 
-> **Tested with:** OpenClaw 2026.2.6 on GCP e2-small, Ubuntu 24.04 LTS, Node.js 22.22.0
+> **Tested with:** OpenClaw 2026.5.27 on GCP e2-small, Ubuntu 24.04 LTS, Node.js 22.x
 >
-> **Last updated:** February 2026
+> **Last updated:** June 2026
 
 ---
 
@@ -33,11 +33,12 @@ A tested, step-by-step guide for running [OpenClaw](https://openclaw.ai/) on a G
 
 Read this section before installation.
 
-### Known Issues (February 2026)
+### Known Issues (still relevant in 2026)
 
-1. **Malicious Skills on ClawHub** — 341 skills found stealing credentials via Atomic Stealer malware. **Do not** install third-party skills without reviewing source code.
-2. **RCE + Command Injection CVEs** — Multiple vulnerabilities patched in recent releases. Always run the latest version.
-3. **Node.js 22.12.0+** required — Earlier versions have unpatched vulnerabilities.
+1. **Malicious Skills on marketplaces** — In Feb 2026, 341 skills were found stealing credentials via Atomic Stealer malware. **Do not** install third-party skills without reviewing source code. Treat every skill as trusted code.
+2. **RCE + Command Injection CVEs** — Multiple vulnerabilities have been patched across releases. Always run the latest version (`npm install -g openclaw@latest`) and re-run `openclaw security audit` after updating.
+3. **Node.js 22.12.0+** required — earlier versions have unpatched vulnerabilities. Use the latest 22.x LTS.
+4. **MCP servers run as trusted code** — if you wire up native MCP servers (`mcp.servers`), each one's tools run with the agent's privileges. Only register endpoints you trust and keep secrets in `${ENV}` references, never inline.
 
 ### Architectural Risks (by design)
 
@@ -342,7 +343,8 @@ cat > ~/.openclaw/openclaw.json << 'EOF'
   "agents": {
     "defaults": {
       "model": {
-        "primary": "anthropic/claude-opus-4-6"
+        "primary": "anthropic/claude-opus-4-8",
+        "fallbacks": ["anthropic/claude-sonnet-4-6"]
       },
       "workspace": "/home/openclaw/.openclaw/workspace",
       "compaction": {
@@ -356,7 +358,7 @@ cat > ~/.openclaw/openclaw.json << 'EOF'
       "botToken": "<YOUR_TELEGRAM_BOT_TOKEN>",
       "dmPolicy": "pairing",
       "groupPolicy": "allowlist",
-      "streamMode": "partial",
+      "streaming": { "mode": "off" },
       "groups": { "*": { "requireMention": true } }
     }
   },
@@ -384,12 +386,14 @@ Replace:
 - `<YOUR_TELEGRAM_BOT_TOKEN>` — from @BotFather
 - `<GENERATE_WITH_openssl_rand_-hex_24>` — run `openssl rand -hex 24` to generate
 
-**Model options:**
-- Anthropic: `anthropic/claude-opus-4-6`, `anthropic/claude-sonnet-4`
-- OpenAI: `openai/gpt-5.2`, `openai-codex/gpt-5.2` (subscription OAuth)
-- Google: `google/gemini-2.5-pro`
+**Model options** (example IDs as of mid-2026 — model names change often; run `openclaw models status` or `/models` in chat to see what your providers expose):
+- Anthropic: `anthropic/claude-opus-4-8`, `anthropic/claude-sonnet-4-6`
+- OpenAI: `openai/gpt-5.5`, `openai-codex/gpt-5.5` (subscription OAuth)
+- Google: `google/gemini-3-pro`
 
-For subscription-based OAuth (OpenAI Codex, Claude subscription), you need interactive onboarding or manual `auth-profiles.json` setup. API key auth is simpler for headless setups.
+**Why `streaming.mode: "off"`?** Telegram's partial-streaming pipeline sends a burst of edited messages as the model generates, which reads as spam. Turning streaming off delivers one clean message per reply. If you copied an older config that used `streamMode`, run `openclaw doctor --fix` to migrate it to the nested `streaming` format.
+
+For subscription-based OAuth (OpenAI Codex, Claude subscription), you need interactive onboarding or manual `auth-profiles.json` setup. API key auth is simpler for headless setups. After any OAuth re-auth, verify you didn't leave an orphan profile — see [Best Practices §14](OPENCLAW_BEST_PRACTICES.md#14-model-management--auth).
 
 ### API key auth (headless)
 
@@ -583,6 +587,17 @@ Restrict dangerous tools for non-owner agents:
 - Per-agent skills: `~/.openclaw/workspace/skills/`
 - Shared skills: `~/.openclaw/skills/`
 
+### Native MCP servers (optional)
+
+Since 2026.4.x OpenClaw is a first-class [MCP](https://modelcontextprotocol.io/) client — register servers under `mcp.servers` in `openclaw.json` and the agent calls their tools as `<serverName>__<toolName>` (no CLI bridge). Security notes specific to MCP:
+
+- **Each MCP server runs as trusted code** with the agent's privileges. Only register endpoints/binaries you trust.
+- **Keep secrets in `${ENV}` references**, never inline — e.g. `"headers": { "Authorization": "Bearer ${MY_TOKEN}" }`, with the value in `gateway.env`.
+- **stdio servers are sandboxed against env injection**: OpenClaw rejects interpreter-startup keys (`NODE_OPTIONS`, `PYTHONSTARTUP`, `PYTHONPATH`, `PERL5OPT`, `RUBYOPT`, `SHELLOPTS`, `PS4`) before launch. If a server legitimately needs one, set it on the gateway host process instead.
+- `openclaw mcp set/unset/list/show` manage the registry. `set` only edits config — restart the gateway and make a tool call to confirm reachability.
+
+Full configuration and transports: [Best Practices §10](OPENCLAW_BEST_PRACTICES.md#10-native-mcp-servers-since-20264x).
+
 ### Credential management
 
 - Store API keys in `gateway.env` (permissions 600), not inline in config
@@ -613,9 +628,10 @@ openclaw cron add \
   --name "Morning Briefing" \
   --cron "0 10 * * *" \
   --tz "America/New_York" \
-  --session isolated \
+  --session main \
+  --timeout-seconds 600 \
   --message "Good morning. Check MEMORY.md and summarize today's priorities." \
-  --deliver \
+  --announce \
   --channel telegram \
   --to "<YOUR_TELEGRAM_USER_ID>"
 
@@ -624,19 +640,25 @@ openclaw cron add \
   --name "Weekly Review" \
   --cron "0 11 * * 1" \
   --tz "America/New_York" \
-  --session isolated \
+  --session main \
+  --timeout-seconds 600 \
   --message "Weekly review. Read memory logs from the past 7 days and summarize progress." \
-  --deliver \
+  --announce \
   --channel telegram \
   --to "<YOUR_TELEGRAM_USER_ID>"
 ```
+
+> **Three things that bite people on cron jobs:**
+> - **`--message` is a flag, not a positional argument.** There is no `--id` flag — jobs get auto-generated IDs and you identify them with `--name`.
+> - **Don't use `--session isolated` for jobs that deliver to a channel.** Isolated sessions can't propagate outbound messages to Telegram — the job runs but nothing arrives. Use `--session main` (or a named session key).
+> - **Always set `--timeout-seconds` explicitly.** The default agent-job timeout is 600s; a long skill job that exceeds it is killed silently. `--announce` is the current flag for fallback delivery (`--deliver` is deprecated).
 
 ### Manage cron jobs
 
 ```bash
 openclaw cron list              # List all jobs with next run time
 openclaw cron run <JOB_ID>      # Trigger manually
-openclaw cron remove <JOB_ID>   # Delete a job
+openclaw cron rm <JOB_ID>       # Delete a job (no `cron remove`/`cron delete`)
 ```
 
 ### Heartbeat
@@ -675,10 +697,14 @@ openclaw security audit --fix
 # Memory
 openclaw memory search "query"
 
-# Update
-curl -fsSL https://openclaw.ai/install.sh | bash   # Re-run installer
-openclaw doctor && openclaw gateway restart          # Post-update
+# Update (prefer npm; `openclaw update` can loop on small VMs)
+npm install -g openclaw@latest
+sudo systemctl restart openclaw.service
+sleep 30 && curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:18789/health  # expect 200
+openclaw doctor --fix                                # migrate schema changes post-update
 ```
+
+> After a major version bump the gateway can take 1-3 minutes to fully start (plugin/MCP init). Wait for `/health` to return `200` before assuming the update failed.
 
 ### Dashboard access
 
@@ -798,8 +824,11 @@ Issues discovered during real deployment:
 - [Updating](https://docs.openclaw.ai/install/updating)
 - [Cron Jobs](https://docs.openclaw.ai/automation/cron-jobs)
 - [Skills](https://docs.openclaw.ai/tools/skills)
+- [Memory](https://docs.openclaw.ai/concepts/memory)
+- [Subagents](https://docs.openclaw.ai/tools/subagents)
 - [Telegram Channel](https://docs.openclaw.ai/channels/telegram)
 - [Tailscale Setup](https://docs.openclaw.ai/gateway/tailscale)
+- [Best Practices](OPENCLAW_BEST_PRACTICES.md) — context budget, memory, MCP, model auth
 
 ---
 

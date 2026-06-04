@@ -8,7 +8,7 @@ A curated collection of resources for [OpenClaw](https://openclaw.ai/) — the o
 
 - **[GCP Installation Guide](GCP_INSTALLATION_GUIDE.md)** — Step-by-step deployment on Google Cloud for under $20/month. Covers VM setup, Tailscale networking, Telegram integration, systemd service, security hardening, and real-world gotchas.
 
-- **[Best Practices](OPENCLAW_BEST_PRACTICES.md)** — Context budget management, bootstrap file sizing, memory system architecture, session management, heartbeat configuration, security checklist, and common pitfalls.
+- **[Best Practices](OPENCLAW_BEST_PRACTICES.md)** — Context budget management, bootstrap file sizing, hybrid memory system, session management, heartbeat configuration, native MCP servers, model/OAuth management, security checklist, and common pitfalls. Verified against OpenClaw 2026.5.27.
 
 - **[Use Cases](use-cases/)** — Real-world scenarios organized by [role](use-cases/README.md#role-based-use-cases) (14 IT professions) and [category](use-cases/README.md#category-based-use-cases) (7 functional areas).
 
